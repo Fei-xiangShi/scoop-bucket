@@ -1,0 +1,14 @@
+{
+    "version": "0.6.6",
+    "description": "Native music player for local libraries and NetEase Cloud Music",
+    "homepage": "https://github.com/Fei-xiangShi/Rustle",
+    "license": "AGPL-3.0-or-later",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Fei-xiangShi/Rustle/releases/download/v0.6.6/rustle-windows-x86_64.exe#/rustle.exe",
+            "hash": "58897390ae20d6144ec613ab9bfaad654c0ae5dc057499f82222ec9d7f70f5dc"
+        }
+    },
+    "bin": "rustle.exe",
+    "shortcuts": [["rustle.exe", "Rustle"]]
+}
