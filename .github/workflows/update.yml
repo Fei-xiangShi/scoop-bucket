@@ -1,0 +1,83 @@
+name: Update Rustle
+on:
+  schedule:
+    - cron: '27 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: rustle-update
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: Fei-xiangShi/Rustle
+    steps:
+      - name: Verify stable release and update the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name')
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" -R "$UPSTREAM" -p release-manifest.json -p release-manifest.json.sig
+          printf '302a300506032b65700321008a4b76362149d4a5c9daa42e8039c838bae789716e575d20a7540dba238f5fc2' | xxd -r -p > public.der
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in release-manifest.json -sigfile release-manifest.json.sig
+          python3 - "$tag" <<'PY'
+          import base64, hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          tag = sys.argv[1]
+          version = tag[1:]
+          manifest = json.loads(Path('release-manifest.json').read_bytes())
+          if any(manifest[key] != value for key, value in dict(schema_version=1, package='rustle',
+                  version=version, tag=tag, channel='stable').items()):
+              sys.exit('Unexpected release metadata')
+
+          def verify(name):
+              subprocess.run(['gh', 'release', 'download', tag, '-R', os.environ['UPSTREAM'], '-p', name], check=True)
+              digest = hashlib.sha256(Path(name).read_bytes()).hexdigest()
+              if [entry['sha256'] for entry in manifest['artifacts'] if entry['name'] == name] != [digest]:
+                  sys.exit('Asset mismatch: ' + name)
+              return digest
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          scoop = repo.endswith('/scoop-bucket')
+          path = 'bucket/rustle.json' if scoop else 'Casks/rustle.rb'
+          endpoint = f'repos/{repo}/contents/{path}'
+          current = json.loads(subprocess.check_output(['gh', 'api', endpoint]))
+          text = base64.b64decode(current['content']).decode()
+          if scoop:
+              data = json.loads(text)
+              previous = data['version']
+          else:
+              previous, = re.findall(r'^  version "([0-9.]+)"$', text, re.M)
+          if tuple(map(int, previous.split('.'))) > tuple(map(int, version.split('.'))):
+              sys.exit('Refusing downgrade')
+          if scoop:
+              asset = data['architecture']['64bit']
+              name = 'rustle-windows-x86_64.exe'
+              asset['hash'] = verify(name)
+              asset['url'] = f"https://github.com/{os.environ['UPSTREAM']}/releases/download/{tag}/{name}#/rustle.exe"
+              data['version'] = version
+              updated = json.dumps(data, indent=4, ensure_ascii=False) + '\n'
+              if data == json.loads(text):
+                  sys.exit(0)
+          else:
+              updated = text.replace(f'version "{previous}"', f'version "{version}"')
+              for field, arch in [('arm', 'arm64'), ('intel', 'x86_64')]:
+                  digest = verify(f'rustle-macos-{arch}.dmg')
+                  updated, count = re.subn(rf'({field}: +")[a-f0-9]{{64}}"', rf'\g<1>{digest}"', updated)
+                  if count != 1:
+                      sys.exit('Unexpected Cask format')
+              subprocess.run(['ruby', '-c'], input=updated, text=True, check=True)
+              if updated == text:
+                  sys.exit(0)
+          if previous == version:
+              sys.exit('Existing release changed; review manually')
+          payload = dict(message=f'Update Rustle to {version}', sha=current['sha'], branch='main',
+                         content=base64.b64encode(updated.encode()).decode())
+          subprocess.run(['gh', 'api', '--method', 'PUT', endpoint, '--input', '-', '--silent'],
+                         input=json.dumps(payload), text=True, check=True)
+          PY
